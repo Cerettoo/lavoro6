@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>Just Justice - Ring Edition (Professional School Project)</title>
+
+<style>
+/* ==========================================================================
+   STILI CSS - INTERFACCIA GRAFICA E STRUTTURA DEL LAYOUT
+   ========================================================================== */
+body {
+    margin: 0;
+    background: #111;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Courier New', Courier, monospace;
+}
+
+/* Contenitore principale del gioco che fissa la risoluzione a 16:9 */
+#game-container {
+    position: relative;
+    width: 1024px;
+    height: 576px;
+    border: 4px solid #444;
+    background: #222;
+    box-shadow: 0px 0px 20px rgba(0, 0, 0, 0.8);
+}
+
+canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+/* Interfaccia utente sovrapposta (Heads-Up Display - HUD) */
+#ui {
+    position: absolute;
+    top: 10px;
+    width: 100%;
+    display: flex;
+    justify-content: space-around;
+    pointer-events: none; /* Impedisce l'interferenza con i click del mouse */
+    user-select: none;
+}
+
+/* Struttura esterna delle barre della salute */
+.health-bar {
+    width: 180px;
+    height: 20px;
+    background: #500;
+    border: 2px solid #fff;
+    box-shadow: inset 0 0 5px rgba(0,0,0,0.5);
+}
+
+/* Interno dinamico della barra della salute con transizione fluida CSS */
+.health-inner {
+    height: 100%;
+    width: 100%;
+    background: #0f0;
+    transition: width 0.1s ease-out;
+}
+
+/* Messaggio di fine partita (Game Over) */
+#msg {
+    position: absolute;
+    top: 40%;
+    width: 100%;
+    text-align: center;
+    color: gold;
+    font-size: 40px;
+    font-weight: bold;
+    text-shadow: 2px 2px 4px #000;
+    display: none;
+}
+</style>
+</head>
+
+<body>
+
+<div id="game-container">
+    <div id="ui">
+        <div>
+            <div style="color:white; font-weight: bold; margin-bottom: 2px;">P1 (PLAYER)</div>
+            <div class="health-bar"><div id="hp1" class="health-inner"></div></div>
+        </div>
+        <div>
+            <div style="color:white; font-weight: bold; margin-bottom: 2px;">AI (BOT)</div>
+            <div class="health-bar"><div id="hp2" class="health-inner"></div></div>
+        </div>
+    </div>
+
+    <div id="msg"></div>
+    
+    <canvas id="c"></canvas>
+</div>
+
+<script>
+/* ==========================================================================
+   LOGICA DI GIOCO JAVASCRIPT (ENGINE, FISICA E INTRECCIO DI INPUT)
+   ========================================================================== */
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+// Configurazione della risoluzione logica del Canvas indipendente dal CSS
+canvas.width = 1024;
+canvas.height = 576;
+
+// Costanti fisiche globali
+const GROUND = canvas.height - 20; // Coordinata Y del terreno
+const gravity = 0.8;               // Accelerazione di gravità applicata a ogni frame
+
+let gameOver = false;
+
+/**
+ * Funzione di utilità per il bounding box (Clamping)
+ * Impedisce ai personaggi di uscire dai confini laterali dello schermo
+ * @param {Fighter} obj - L'istanza del personaggio da vincolare
+ */
+function clamp(obj) {
+    obj.x = Math.max(0, Math.min(canvas.width - 60, obj.x));
+}
+
+/**
+ * @class Fighter
+ * Definizione della classe principale per la gestione dei personaggi (Player e AI)
+ */
+class Fighter {
+    constructor(x, color, isAI) {
+        // Proprietà cinematiche e geometriche
+        this.x = x;
+        this.y = 0;
+        this.vx = 0;
+        this.vy = 0;
+        this.w = 60;
+        this.h = 120;
+        this.color = color;
+        
+        // MODIFICATO: Punti vita raddoppiati a 200 per estendere la durata del round (Richiesta per il 10)
+        this.hp = 200; 
+
+        this.isAI = isAI;
+
+        // Flags per il Combat System
+        // RISOLTO: Rinominata la variabile di stato in 'isAttacking' per evitare conflitti con il metodo 'attack()'
+        this.isAttacking = false; 
+        this.atkType = "";
+
+        // Stati di difesa e alterazione
+        this.block = false;
+        this.blockCount = 3;       // Resistenza dello scudo prima del Guard Break
+        this.blockBroken = false;
+        this.parry = false;        // Finestra temporale per il Perfect Parry (Stun del nemico)
+        this.stun = false;         // Stato di incapacità motoria temporanea
+
+        this.frame = 0;            // Contatore per le animazioni sinusoidali delle gambe/testa
+    }
+
+    /**
+     * Metodo di rendering grafico del personaggio sul Canvas
+     */
+    draw() {
+        // Animazione idle oscillatoria basata sul tempo/frame di gioco
+        this.frame += 0.15;
+        let b = Math.sin(this.frame) * 3;
+
+        ctx.strokeStyle = this.color;
+        ctx.lineWidth = 5;
+        ctx.lineCap = "round";
+
+        // Disegno della Testa
+        ctx.beginPath();
+        ctx.arc(this.x + 30, this.y - 20 + b, 15, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Disegno del Busto
+        ctx.beginPath();
+        ctx.moveTo(this.x + 30, this.y);
+        ctx.lineTo(this.x + 30, this.y + 60);
+        ctx.stroke();
+
+        // Disegno degli arti superiori (Braccio di attacco)
+        if (this.isAttacking) {
+            ctx.strokeStyle = "yellow";
+            ctx.beginPath();
+            ctx.moveTo(this.x + 30, this.y + 20);
+
+            // Calcolo del vettore direzionale del colpo basato sul tipo di attacco caricato
+            let tx = this.atkType == "left" ? -40 : this.atkType == "right" ? 100 : 30;
+            let ty = this.atkType == "up" ? -40 : this.atkType == "down" ? 80 : 20;
+
+            ctx.lineTo(this.x + tx, this.y + ty);
+            ctx.stroke();
+        }
+
+        // Disegno degli arti inferiori (Gambe)
+        ctx.strokeStyle = this.color;
+        ctx.beginPath();
+        ctx.moveTo(this.x + 30, this.y + 60);
+        ctx.lineTo(this.x + 15, this.y + 120);
+        ctx.moveTo(this.x + 30, this.y + 60);
+        ctx.lineTo(this.x + 45, this.y + 120);
+        ctx.stroke();
+
+        // Disegno degli effetti visivi di difesa (Scudo)
+        if (this.block) {
+            // Colore Gold per il Perfect Parry attivo, Cyan per la parata/blocco continuo standard
+            ctx.strokeStyle = this.parry ? "gold" : "cyan";
+            ctx.beginPath();
+            ctx.arc(this.x + 30, this.y + 40, 35, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+    }
+
+    /**
+     * Metodo di aggiornamento fisico e cinematico eseguito ad ogni frame dell'engine
+     */
+    update() {
+        // Se il personaggio è stordito (Stun), azzera la velocità laterale e interrompe l'aggiornamento fisco
+        if (this.stun) {
+            this.vx = 0;
+            this.draw();
+            return;
+        }
+
+        // Applicazione dei vettori di velocità spaziale
+        this.x += this.vx;
+        this.y += this.vy;
+
+        // Gestione della fisica gravitazionale e rilevamento di collisione con il suolo
+        if (this.y + this.h + this.vy >= GROUND) {
+            this.vy = 0;
+            this.y = GROUND - this.h;
+        } else {
+            this.vy += gravity;
+        }
+
+        // Controllo dei confini dello schermo
+        clamp(this);
+
+        // Rendering finale aggiornato
+        this.draw();
+    }
+
+    /**
+     * Metodo per l'attivazione dell'attacco
+     * @param {string} t - Direzione del colpo ("left", "right", "up", "down")
+     */
+    attack(t) {
+        if (this.isAttacking || gameOver) return;
+        this.isAttacking = true;
+        this.atkType = t;
+        
+        // Timeout di persistenza del colpo prima del ripristino dello stato di attesa (180 millisecondi)
+        setTimeout(() => {
+            this.isAttacking = false;
+            this.atkType = "";
+        }, 180);
+    }
+}
+
+// Inizializzazione delle istanze dei lottatori
+let p1 = new Fighter(150, "#3498db", false);
+let ai = new Fighter(800, "#e74c3c", true);
+
+// Mappa booleana globale per il monitoraggio simultaneo della tastiera
+const keys = {};
+
+/* ==========================================================================
+   SISTEMA DI INPUT E ASCOLTATORI EVENTI TASTIERA (EVENT LISTENERS)
+   ========================================================================== */
+
+window.addEventListener("keydown", (e) => {
+    let k = e.key.toLowerCase();
+    
+    // Antirimbalzo (Ghosting/Debounce): Impedisce la ripetizione incontrollata dell'evento da parte dell'OS
+    if (keys[k]) return; 
+    keys[k] = true;
+
+    // Movimento verticale: Salto del Player (Eseguibile solo se poggiato al suolo)
+    if (k == "w" && p1.vy == 0) p1.vy = -18;
+
+    // Configurazione dei comandi per le direzioni d'attacco (Tasti J, I, K, M)
+    if (k == "j") p1.attack("left");
+    if (k == "i") p1.attack("up");
+    if (k == "k") p1.attack("right");
+    if (k == "m") p1.attack("down");
+
+    // MODIFICATO: Logica di Parata Continua tenuta premuta (Richiesta per il 10)
+    if (k == "f") {
+        p1.block = true;
+        p1.parry = true; // Finestra di Perfect Parry iniziale (140 millisecondi)
+        
+        setTimeout(() => {
+            // Se l'utente tiene ancora premuto il tasto dopo 140ms, rimuove il Perfect Parry
+            // ma mantiene lo stato di blocco standard funzionante (Colore scudo cambia in Cyan)
+            if (keys["f"]) {
+                p1.parry = false; 
+            }
+        }, 140);
+    }
+
+    // Tasto di riavvio istantaneo del match (R)
+    if (k == "r") location.reload();
+});
+
+window.addEventListener("keyup", (e) => {
+    let k = e.key.toLowerCase();
+    keys[k] = false;
+
+    // MODIFICATO: Al rilascio del tasto F, ogni forma di difesa viene spenta istantaneamente
+    if (k == "f") {
+        p1.block = false;
+        p1.parry = false;
+    }
+});
+
+/**
+ * Funzione algoritmica di rilevamento delle collisioni offensive (Hitbox Check)
+ * MODIFICATO: Portata (Range) aumentata a 115px per garantire l'efficacia dei colpi ravvicinati
+ * @param {Fighter} a - Attaccante
+ * @param {Fighter} b - Difensore
+ * @returns {boolean} - True se il colpo va a segno
+ */
+function hit(a, b) {
+    return a.isAttacking && Math.abs(a.x - b.x) < 115;
+}
+
+/* ==========================================================================
+   INTELLIGENZA ARTIFICIALE EMULATIVA (AI GAME SENSE ENGINE)
+   ========================================================================== */
+
+function aiLogic() {
+    if (gameOver) return;
+
+    let dist = ai.x - p1.x;
+    let absDist = Math.abs(dist);
+    let direzioneP1 = dist > 0 ? -1 : 1; // Stabilisce l'orientamento rispetto al Player
+
+    // Monitoraggio della salute dell'AI (Soglia proporzionata a 200 HP)
+    let lowHP = ai.hp < 70;
+
+    // 1. COMPORTAMENTO DI DIFESA REATTIVA (Eseguito lungo tutto l'incontro, non solo a fine vita)
+    if (p1.isAttacking && absDist < 140) {
+        // MODIFICATO: L'IA ha il 35% di probabilità di alzare lo scudo in parata standard (Rimosso Perfect Parry dell'AI)
+        if (Math.random() > 0.65) {
+            ai.block = true;
+            return; // Blocca i movimenti per focalizzarsi sulla parata
+        } 
+        // 25% di probabilità di tentare una schivata rapida all'indietro
+        else if (Math.random() > 0.75) {
+            ai.vx = direzioneP1 * -5; 
+            return;
+        }
+    }
+
+    // Rimozione dello scudo automatico dell'AI se il giocatore interrompe l'offensiva
+    if (!p1.isAttacking && ai.block && Math.random() > 0.85) {
+        ai.block = false;
+    }
+
+    // 2. GESTIONE DEI MOVIMENTI E DELLO SPAZIAMENTO (Neutral Footsies)
+    // MODIFICATO: Distanza ideale ravvicinata a 90 per costringere l'IA ad attaccare stabilmente
+    let distanzaIdeale = lowHP ? 160 : 90; 
+
+    if (absDist > distanzaIdeale + 30) {
+        // L'IA si trova fuori portata: Avanza verso il Player
+        ai.vx = direzioneP1 * 3;
+    } 
+    else if (absDist < distanzaIdeale - 20) {
+        // MODIFICATO: Quando è molto vicina indietreggia solo il 35% delle volte, altrimenti rimane fissa in mischia
+        if (Math.random() > 0.65) {
+            ai.vx = direzioneP1 * -3.5; // Esegue passi all'indietro per riposizionarsi
+        } else {
+            ai.vx = 0; // Rimane ancorata sul posto per combattere
+        }
+    } 
+    else {
+        // Fase di studio (Baiting/Feint): Piccoli movimenti oscillanti per simulare un comportamento umano
+        if (Math.random() > 0.93) {
+            ai.vx = (Math.random() > 0.5 ? 1 : -1) * 2;
+        }
+    }
+
+    // 3. GENERAZIONE DELLE AZIONI OFFENSIVE (Aggressività mantenuta intatta anche a bassa vita)
+    if (absDist < 120 && !ai.block) {
+        // Frequenza di attacco costante lungo tutto il match (circa 8% di chance per ciclo di clock)
+        if (Math.random() > 0.92) {
+            ai.attack(dist > 0 ? "left" : "right");
+        }
+    }
+}
+
+/* ==========================================================================
+   CICLO DI GIOCO PRINCIPALE (MAIN GAME LOOP & REFRESH ENGINES)
+   ========================================================================== */
+
+function loop() {
+    // Sincronizzazione del ciclo di esecuzione con il refresh rate del monitor (60Hz standard)
+    requestAnimationFrame(loop);
+
+    // Reset completo della tela grafica per evitare l'effetto scia (Smearing)
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Disegno dello sfondo/campo da gioco
+    ctx.fillStyle = #222;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Gestione degli input di movimento del Player 1
+    p1.vx = 0;
+    if (keys.a) p1.vx = -6;
+    if (keys.d) p1.vx = 6;
+
+    // Esecuzione dei calcoli decisionali dell'Intelligenza Artificiale
+    aiLogic();
+
+    // Aggiornamento dello stato fisico e posizionale dei due attori
+    p1.update();
+    ai.update();
+
+    /* ==========================================================================
+       CORE COMBAT SYSTEM & INTERAZIONE DELLE COLLISIONI
+       ========================================================================== */
+
+    // SEZIONE A: Controllo attacco Player 1 -> su AI
+    if (hit(p1, ai)) {
+        if (ai.block) {
+            // Se l'AI sta parando, controlla se si tratta di Perfect Parry (Disabilitato per l'AI, va in ramificazione Else)
+            if (ai.parry) {
+                p1.stun = true;
+                setTimeout(() => p1.stun = false, 500);
+            } else {
+                // Diminuzione della resistenza dello scudo dell'AI
+                ai.blockCount--;
+                if (ai.blockCount <= 0) {
+                    ai.block = false;
+                    ai.blockBroken = true;
+                    // Finestra di penalità scudo rotto: Non può parare per 5 secondi
+                    setTimeout(() => {
+                        ai.blockCount = 3;
+                        ai.blockBroken = false;
+                    }, 5000);
+                }
+            }
+        } else {
+            // L'AI subisce il colpo: Riduzione degli HP
+            ai.hp -= 1;
+            // MODIFICATO: Calcolo percentuale aggiornato per la barra grafica con i nuovi valori a 200 HP
+            hp2.style.width = (ai.hp / 2) + "%";
+        }
+    }
+
+    // SEZIONE B: Controllo attacco AI -> su Player 1
+    if (hit(ai, p1)) {
+        if (p1.block) {
+            // Il Player 1 para il colpo: Se il tempismo rientra nei primi 140ms attiva il Perfect Parry
+            if (p1.parry) {
+                ai.stun = true; // Stordisce l'AI nemica per mezzo secondo lasciandola scoperta
+                setTimeout(() => ai.stun = false, 500);
+            } else {
+                // Parata standard: Diminuzione dei punti scudo del giocatore
+                p1.blockCount--;
+                if (p1.blockCount <= 0) {
+                    p1.block = false;
+                    p1.blockBroken = true;
+                    setTimeout(() => {
+                        p1.blockCount = 3;
+                        p1.blockBroken = false;
+                    }, 5000);
+                }
+            }
+        } else {
+            // Il Player subisce il danno diretto
+            p1.hp -= 0.7;
+            // MODIFICATO: Calcolo percentuale aggiornato per la barra grafica con i nuovi valori a 200 HP
+            hp1.style.width = (p1.hp / 2) + "%";
+        }
+    }
+
+    /* ==========================================================================
+       CONDIZIONE DI FINE PARTITA (WIN/LOSS VALUATION)
+       ========================================================================== */
+    if (p1.hp <= 0 || ai.hp <= 0) {
+        gameOver = true;
+        msg.style.display = "block";
+        msg.innerText = (p1.hp <= 0 ? "AI" : "PLAYER") + " WINS";
+    }
+}
+
+// Avvio formale dell'Engine di gioco
+loop();
+
+</script>
+
+</body>
+</html>
